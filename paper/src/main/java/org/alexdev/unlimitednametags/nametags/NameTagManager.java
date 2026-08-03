@@ -169,6 +169,7 @@ public class NameTagManager implements UntNametagManagerPaper {
                 .stream()
                 .flatMap(Collection::stream)
                 .map(tag -> paperRow(tag).getOwner())
+                .filter(Objects::nonNull)
                 .distinct()
                 .filter(p -> plugin.getHook(HMCCosmeticsHook.class).map(h -> !h.hasBackpack(p)).orElse(true))
                 .forEach(player -> getPacketDisplays(player).stream()
@@ -418,6 +419,17 @@ public class NameTagManager implements UntNametagManagerPaper {
         if (debug) {
             plugin.getLogger().info("Unblocked " + player.getName());
         }
+    }
+
+    public boolean isBlocked(@NotNull Player player) {
+        return blocked.contains(player.getUniqueId());
+    }
+
+    private boolean shouldSuppressNametag(@NotNull Player player) {
+        return !player.isOnline()
+                || isBlocked(player)
+                || player.hasPotionEffect(PotionEffectType.INVISIBILITY)
+                || player.getGameMode() == GameMode.SPECTATOR;
     }
 
     public void clearCache(@NotNull UUID uuid) {
@@ -701,6 +713,10 @@ public class NameTagManager implements UntNametagManagerPaper {
     }
 
     private boolean preAddChecks(@NotNull Player player, boolean canBlock) {
+        if (!player.isOnline()) {
+            return false;
+        }
+
         final CopyOnWriteArrayList<PacketNameTag> existing = nameTags.get(player.getUniqueId());
         if (existing != null && !existing.isEmpty()) {
             if (debug) {
@@ -780,6 +796,12 @@ public class NameTagManager implements UntNametagManagerPaper {
         }
 
         CompletableFuture.allOf(futures.toArray(CompletableFuture[]::new)).thenRun(() -> {
+            if (shouldSuppressNametag(player)) {
+                removePlayer(player);
+                creating.remove(player.getUniqueId());
+                pendingRowCreations.remove(player.getUniqueId());
+                return;
+            }
             final List<ResolvedDisplayRow> rows = collectResolvedRows(futures);
             final float helmetExtraOffset = plugin.getPlaceholderManager().computeHelmetExtraOffset(player);
             runDeferredDisplayBatch(rows, false, () -> {
@@ -1201,8 +1223,8 @@ public class NameTagManager implements UntNametagManagerPaper {
 
         return switch (row.displayGroup().resolvedDisplayType()) {
             case TEXT -> hasRenderableText(row.components().get(viewer));
-            case ITEM -> isMaterialVisible(owner, row.displayGroup().itemMaterial(), true);
-            case BLOCK -> isMaterialVisible(owner, row.displayGroup().blockMaterial(), false);
+            case ITEM -> isItemVisible(owner, row.displayGroup());
+            case BLOCK -> isBlockVisible(owner, row.displayGroup().blockMaterial());
         };
     }
 
@@ -1223,34 +1245,30 @@ public class NameTagManager implements UntNametagManagerPaper {
 
         return switch (row.displayGroup().resolvedDisplayType()) {
             case TEXT -> hasRenderableText(row.ownerComponent());
-            case ITEM -> isMaterialVisible(player, row.displayGroup().itemMaterial(), true);
-            case BLOCK -> isMaterialVisible(player, row.displayGroup().blockMaterial(), false);
+            case ITEM -> isItemVisible(player, row.displayGroup());
+            case BLOCK -> isBlockVisible(player, row.displayGroup().blockMaterial());
         };
     }
 
-    private boolean isMaterialVisible(@NotNull Player player, String rawMaterial, boolean item) {
+    private boolean isBlockVisible(@NotNull Player player, String rawMaterial) {
         final String raw = (rawMaterial == null || rawMaterial.isBlank()) ? "STONE" : rawMaterial;
         final String expanded = plugin.getPlaceholderManager().expandForOwner(player, raw).trim();
 
-        if (item) {
-            try {
-                if (org.alexdev.unlimitednametags.platform.BukkitNametagMaterialBridge.resolveItemFromRegistry(expanded) != null) {
-                    return true;
-                }
-            } catch (Throwable ignored) {}
-        } else {
-            try {
-                if (org.alexdev.unlimitednametags.platform.BukkitNametagMaterialBridge.resolveBlockFromRegistry(expanded) != null) {
-                    return true;
-                }
-            } catch (Throwable ignored) {}
-        }
+        try {
+            if (org.alexdev.unlimitednametags.platform.BukkitNametagMaterialBridge.resolveBlockFromRegistry(expanded) != null) {
+                return true;
+            }
+        } catch (Throwable ignored) {}
 
         final Material material = Material.matchMaterial(expanded, false);
-        if (material == null) {
-            return false;
-        }
-        return item ? material.isItem() : material.isBlock() && !material.isAir();
+        return material != null && material.isBlock() && !material.isAir();
+    }
+
+    private boolean isItemVisible(@NotNull Player player, @NotNull Settings.DisplayGroup group) {
+        final String material = group.itemMaterial() == null || group.itemMaterial().isBlank()
+                ? "STONE" : group.itemMaterial();
+        return plugin.getNametagMaterialBridge().resolveItemStack(player.getUniqueId(), material,
+                group.customModelData(), group.itemModel(), group.nexoId()) != null;
     }
 
     private float estimateDisplayGroupHeight(@NotNull ResolvedDisplayRow row, float lineHeight) {
@@ -1370,6 +1388,10 @@ public class NameTagManager implements UntNametagManagerPaper {
     }
 
     private void showToTrackedPlayers(@NotNull Player player, @NotNull Collection<Player> tracked, boolean ensureCreated, boolean includeOwner) {
+        if (shouldSuppressNametag(player)) {
+            removeAllViewers(player);
+            return;
+        }
         final CopyOnWriteArrayList<PacketNameTag> tagList = nameTags.get(player.getUniqueId());
         final List<PacketNameTag> packetNameTags = tagList == null ? List.of() : tagList;
         for (PacketNameTag packetNameTag : packetNameTags) {
@@ -1602,9 +1624,14 @@ public class NameTagManager implements UntNametagManagerPaper {
             showToOwner(player);
             return;
         }
+        boolean updated = false;
         for (PaperNametagRow packetNameTag : getPacketDisplays(target)) {
             packetNameTag.hideFromPlayerSilently(player);
             packetNameTag.showToPlayer(player);
+            updated = true;
+        }
+        if (updated) {
+            refresh(target, false);
         }
     }
 
