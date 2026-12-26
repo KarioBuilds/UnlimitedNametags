@@ -120,6 +120,9 @@ public final class BukkitNametagPlatform implements NametagPlatformBridge {
         if (plugin.getNametagManager().isBlocked(ownerPlayer)) {
             return "owner is blocked";
         }
+        if (plugin.getNametagManager().isHiddenByCommand(ownerPlayer)) {
+            return "owner is hidden with /unt hide";
+        }
         if (!viewerSupportsTextDisplay(viewerId)) {
             return "viewer client does not support text displays";
         }
@@ -158,7 +161,10 @@ public final class BukkitNametagPlatform implements NametagPlatformBridge {
                 && !plugin.getNametagManager().isPlayerPointingAt(viewer, ownerPlayer)) {
             return "show-while-looking is enabled and viewer is not pointing at owner";
         }
-        if (isOwnerViewer && plugin.getNametagManager().isEffectiveShowOwnNametag(ownerPlayer)) {
+        if (isOwnerViewer && !plugin.getNametagManager().isEffectiveShowOwnNametag(ownerPlayer)) {
+            return "own nametag is not shown to its owner";
+        }
+        if (isOwnerViewer) {
             return null;
         }
 
